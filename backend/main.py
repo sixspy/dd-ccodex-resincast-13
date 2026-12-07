@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -39,13 +40,40 @@ import backend.open_cuts.vacuum_gate_pour  # noqa: F401
 import backend.open_cuts.wrong_pour_scrap_or_shadow  # noqa: F401
 
 _conn: sqlite3.Connection | None = None
+_local = threading.local()
+_conn_lock = threading.Lock()
+
+
+def _new_conn() -> sqlite3.Connection:
+    global _conn
+    c = bootstrap()
+    if _conn is None:
+        with _conn_lock:
+            if _conn is None:
+                _conn = c
+    return c
+
+
+def _sibling_conn(base: sqlite3.Connection) -> sqlite3.Connection:
+    """新线程附着到同一库文件（测试会把 _conn 指到临时库上）。"""
+    from backend.db import connect as db_connect
+
+    row = base.execute("PRAGMA database_list").fetchone()
+    path = row[2] if row else ""
+    if path:
+        return db_connect(Path(path))
+    return bootstrap()
 
 
 def conn() -> sqlite3.Connection:
-    global _conn
-    if _conn is None:
-        _conn = bootstrap()
-    return _conn
+    """每个线程一条连接：FastAPI 的同步路由跑在线程池里，
+    共享单连接会让两路并发入住把对方的写事务搅成「嵌套事务」。
+    并发裁决交给 SQLite 的条件更新与单写事务，而不是共享连接。"""
+    c = getattr(_local, "conn", None)
+    if c is None:
+        c = _sibling_conn(_conn) if _conn is not None else _new_conn()
+        _local.conn = c
+    return c
 
 
 app = FastAPI(title=APP_TITLE, version=APP_VERSION)
@@ -53,6 +81,7 @@ app = FastAPI(title=APP_TITLE, version=APP_VERSION)
 
 @app.on_event("startup")
 def _startup() -> None:
+    _local.__dict__.pop("conn", None)
     conn()
 
 
@@ -282,6 +311,46 @@ def api_enter_cure(
         conn(), body.job_id, body.bay_id, user["username"]
     )
     return {"ok": True, "job": job}
+
+
+class HoldCureBody(BaseModel):
+    job_id: int
+    bay_id: int
+    lane: str = Field(default="A", max_length=8)
+
+
+@app.post("/api/actions/hold-cure")
+def api_hold_cure(
+    body: HoldCureBody,
+    authorization: str | None = Header(None),
+    x_token: str | None = Header(None),
+):
+    user = _user(authorization, x_token, write=True)
+    hold = actions_svc.hold_cure_bay(
+        conn(), body.job_id, body.bay_id, user["username"], lane=body.lane
+    )
+    return {"ok": True, **hold}
+
+
+@app.post("/api/actions/confirm-cure")
+def api_confirm_cure(
+    body: CureBody,
+    authorization: str | None = Header(None),
+    x_token: str | None = Header(None),
+):
+    user = _user(authorization, x_token, write=True)
+    job = actions_svc.confirm_cure_bay(
+        conn(), body.job_id, body.bay_id, user["username"]
+    )
+    return {"ok": True, "job": job}
+
+
+@app.get("/api/cure/heat-rows")
+def api_heat_rows(
+    authorization: str | None = Header(None), x_token: str | None = Header(None)
+):
+    _user(authorization, x_token)
+    return {"ok": True, "items": bay_svc.list_heat_rows(conn())}
 
 
 @app.post("/api/actions/enter-demold/{job_id}")

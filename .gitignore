@@ -1,0 +1,15 @@
+﻿
+.venv/
+data/
+__pycache__/
+*.pyc
+venv/
+**/__pycache__/
+.pytest_cache/
+data/*.db
+data/test_*.db
+*.db
+**/*.db
+**/*.bak
+logs/
+evidence/

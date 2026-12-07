@@ -44,6 +44,12 @@ const RcApi = {
   enterCure(body) {
     return this.json('/api/actions/enter-cure', { method: 'POST', body: JSON.stringify(body) });
   },
+  holdCure(body) {
+    return this.json('/api/actions/hold-cure', { method: 'POST', body: JSON.stringify(body) });
+  },
+  confirmCure(body) {
+    return this.json('/api/actions/confirm-cure', { method: 'POST', body: JSON.stringify(body) });
+  },
   draftJob(body) {
     return this.json('/api/jobs/draft', { method: 'POST', body: JSON.stringify(body) });
   },

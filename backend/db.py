@@ -71,6 +71,25 @@ CREATE TABLE IF NOT EXISTS cure_bays (
   current_job_id INTEGER DEFAULT NULL
 );
 
+CREATE TABLE IF NOT EXISTS heat_rows (
+  id INTEGER PRIMARY KEY,
+  zone TEXT NOT NULL UNIQUE,
+  active_job_id INTEGER DEFAULT NULL,
+  bay_id INTEGER DEFAULT NULL,
+  powered_at TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS bay_shadow_holds (
+  id INTEGER PRIMARY KEY,
+  bay_id INTEGER NOT NULL REFERENCES cure_bays(id),
+  job_id INTEGER NOT NULL REFERENCES casting_jobs(id),
+  lane TEXT NOT NULL,
+  operator TEXT NOT NULL,
+  held_at TEXT NOT NULL,
+  confirmed_at TEXT DEFAULT '',
+  active INTEGER NOT NULL DEFAULT 1
+);
+
 CREATE TABLE IF NOT EXISTS casting_jobs (
   id INTEGER PRIMARY KEY,
   job_code TEXT NOT NULL UNIQUE,
@@ -133,6 +152,9 @@ CREATE TABLE IF NOT EXISTS job_timeline (
 CREATE INDEX IF NOT EXISTS idx_jobs_status ON casting_jobs(status);
 CREATE INDEX IF NOT EXISTS idx_claims_active ON mold_claims(mold_id, active);
 CREATE INDEX IF NOT EXISTS idx_bays_status ON cure_bays(status);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_bay_current_job ON cure_bays(current_job_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_bay_shadow_live ON bay_shadow_holds(bay_id)
+  WHERE active = 1;
 """
 
 
@@ -231,6 +253,30 @@ def _insert_bay(conn: sqlite3.Connection, row: dict[str, Any]) -> None:
     )
 
 
+_HEAT_ROWS = (
+    # 加热排按排（zone）计，一条排只对一张工单通电。
+    # 种子里的历史固化房位没有通电记录，故两排初始为空载；
+    # 「同一排只接纳一张入住」的裁决只落在新入住的单写事务里。
+    {"id": 1, "zone": "北排"},
+    {"id": 2, "zone": "南排"},
+)
+
+
+def _insert_heat_row(conn: sqlite3.Connection, row: dict[str, Any]) -> None:
+    conn.execute(
+        """INSERT OR IGNORE INTO heat_rows
+        (id, zone, active_job_id, bay_id, powered_at)
+        VALUES (?,?,?,?,?)""",
+        (
+            row["id"],
+            row["zone"],
+            row.get("active_job_id"),
+            row.get("bay_id"),
+            row.get("powered_at", ""),
+        ),
+    )
+
+
 def _insert_job(conn: sqlite3.Connection, row: dict[str, Any]) -> None:
     conn.execute(
         """INSERT OR IGNORE INTO casting_jobs
@@ -295,6 +341,8 @@ def load_seed(conn: sqlite3.Connection, fixture_path: Path | None = None) -> Non
         _insert_mold(conn, m)
     for b in data.get("cure_bays", []):
         _insert_bay(conn, b)
+    for h in data.get("heat_rows", list(_HEAT_ROWS)):
+        _insert_heat_row(conn, h)
     for j in data.get("casting_jobs", []):
         _insert_job(conn, j)
     for s in data.get("hardness_samples", []):
@@ -302,12 +350,19 @@ def load_seed(conn: sqlite3.Connection, fixture_path: Path | None = None) -> Non
     conn.commit()
 
 
+def _ensure_heat_rows(conn: sqlite3.Connection) -> None:
+    for row in _HEAT_ROWS:
+        _insert_heat_row(conn, row)
+
+
 def bootstrap(path: Path | None = None) -> sqlite3.Connection:
     conn = connect(path)
     init_schema(conn)
+    _ensure_heat_rows(conn)
     n = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
     if n == 0:
         load_seed(conn)
+    conn.commit()
     return conn
 
 

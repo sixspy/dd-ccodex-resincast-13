@@ -171,22 +171,37 @@ def record_pour_weight(
 def enter_curing(
     conn: sqlite3.Connection, job_id: int, bay_id: int, operator: str
 ) -> dict[str, Any]:
-    job = job_svc.get_job(conn, job_id)
-    if job["status"] != JOB_STATUS_POURING:
-        raise RuleError("须先完成浇注段")
-    if float(job["pour_weight_g"]) <= 0:
-        raise RuleError("缺少浇注重量")
-    now = utc_now()
-    conn.execute(
-        """
-        UPDATE casting_jobs SET status = ?, updated_at = ?, operator = ? WHERE id = ?
-        """,
-        (JOB_STATUS_CURING, now, operator, job_id),
+    # 入住账统一走固化房位服务的正式入住（房位 + 加热排 + 工单同事务）
+    return bay_svc.assign_job_to_bay(conn, bay_id=bay_id, job_id=job_id, operator=operator)
+
+
+def hold_cure_bay(
+    conn: sqlite3.Connection, job_id: int, bay_id: int, operator: str, lane: str = "A"
+) -> dict[str, Any]:
+    return bay_svc.hold_bay_shadow(
+        conn, job_id=job_id, bay_id=bay_id, operator=operator, lane=lane
     )
-    job_svc.append_timeline(conn, job_id, "固化", "进入固化计时")
-    conn.commit()
-    bay_svc.assign_job_to_bay(conn, bay_id=bay_id, job_id=job_id, operator=operator)
-    return job_svc.get_job(conn, job_id)
+
+
+# 浇注工单服务入口（乙写法）：影子入住先留条，确认留给该工单后再原子升正
+hold_bay_shadow = hold_cure_bay
+
+
+def confirm_cure_bay(
+    conn: sqlite3.Connection, job_id: int, bay_id: int, operator: str
+) -> dict[str, Any]:
+    return bay_svc.confirm_bay_shadow(
+        conn, job_id=job_id, bay_id=bay_id, operator=operator
+    )
+
+
+def list_shadow_holds(
+    conn: sqlite3.Connection, bay_id: int | None = None
+) -> list[dict[str, Any]]:
+    return bay_svc.list_shadow_holds(conn, bay_id=bay_id)
+
+
+confirm_bay_shadow = confirm_cure_bay
 
 
 def enter_demold(conn: sqlite3.Connection, job_id: int, operator: str) -> dict[str, Any]:
